@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Settings" };
 export default function SettingsPage() {
   return (
     <AppShell>
-      <PageHeader title="Settings" description="Control appearance, installation, backups, and optional multi-device sync." />
+      <PageHeader title="Settings" description="Manage your account, password, authenticator MFA, sync, installation, and backups." />
       <SettingsView />
     </AppShell>
   );

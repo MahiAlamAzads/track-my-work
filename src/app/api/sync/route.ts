@@ -1,6 +1,7 @@
-import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { rejectCrossSiteRequest } from "@/lib/auth/http";
+import { getAuthenticatedSession } from "@/lib/auth/session";
 import { getPrisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 const isoDate = z.string().datetime({ offset: true });
 
 const projectPayloadSchema = z.object({
-  id: z.string().min(1).max(200),
+  id: z.string().uuid(),
   name: z.string().min(1).max(120),
   color: z.string().min(4).max(16),
   description: z.string().max(500).nullable(),
@@ -20,8 +21,8 @@ const projectPayloadSchema = z.object({
 });
 
 const sessionPayloadSchema = z.object({
-  id: z.string().min(1).max(200),
-  projectId: z.string().min(1).max(200),
+  id: z.string().uuid(),
+  projectId: z.string().uuid(),
   projectNameSnapshot: z.string().min(1).max(120),
   projectColorSnapshot: z.string().min(4).max(16),
   startedAt: isoDate,
@@ -40,25 +41,12 @@ const requestSchema = z.object({
   mutations: z.array(z.object({
     id: z.string().uuid(),
     entityType: z.enum(["project", "session"]),
-    entityId: z.string().min(1).max(200),
+    entityId: z.string().uuid(),
     operation: z.enum(["upsert", "delete"]),
     payload: z.record(z.string(), z.unknown()),
     createdAt: isoDate,
   })).max(100),
 });
-
-function authorize(request: Request): boolean {
-  const configuredSecret = process.env.SYNC_SECRET;
-  if (!configuredSecret || configuredSecret.length < 16) return false;
-
-  const header = request.headers.get("authorization");
-  if (!header?.startsWith("Bearer ")) return false;
-  const provided = header.slice(7);
-
-  const expectedBuffer = Buffer.from(configuredSecret);
-  const providedBuffer = Buffer.from(provided);
-  return expectedBuffer.length === providedBuffer.length && timingSafeEqual(expectedBuffer, providedBuffer);
-}
 
 function serializeProject(project: {
   id: string;
@@ -71,7 +59,10 @@ function serializeProject(project: {
   updatedAt: Date;
 }) {
   return {
-    ...project,
+    id: project.id,
+    name: project.name,
+    color: project.color,
+    description: project.description,
     clientUpdatedAt: project.clientUpdatedAt.toISOString(),
     deletedAt: project.deletedAt?.toISOString() ?? null,
     createdAt: project.createdAt.toISOString(),
@@ -94,9 +85,14 @@ function serializeSession(session: {
   updatedAt: Date;
 }) {
   return {
-    ...session,
+    id: session.id,
+    projectId: session.projectId,
+    projectNameSnapshot: session.projectNameSnapshot,
+    projectColorSnapshot: session.projectColorSnapshot,
     startedAt: session.startedAt.toISOString(),
     endedAt: session.endedAt.toISOString(),
+    durationSeconds: session.durationSeconds,
+    notes: session.notes,
     clientUpdatedAt: session.clientUpdatedAt.toISOString(),
     deletedAt: session.deletedAt?.toISOString() ?? null,
     createdAt: session.createdAt.toISOString(),
@@ -105,18 +101,18 @@ function serializeSession(session: {
 }
 
 export async function POST(request: Request) {
-  if (!process.env.SYNC_SECRET || process.env.SYNC_SECRET.length < 16) {
-    return NextResponse.json({ error: "Cloud sync is not configured on this server." }, { status: 503 });
-  }
-  if (!authorize(request)) {
-    return NextResponse.json({ error: "Invalid sync key." }, { status: 401 });
-  }
+  const crossSite = rejectCrossSiteRequest(request);
+  if (crossSite) return crossSite;
+  const auth = await getAuthenticatedSession(request);
+  if (!auth) return NextResponse.json({ error: "Sign in again to sync." }, { status: 401 });
 
   let parsed: z.infer<typeof requestSchema>;
   try {
     parsed = requestSchema.parse(await request.json());
   } catch (error) {
-    const details = error instanceof z.ZodError ? error.issues.map((issue) => issue.message).join(", ") : "Invalid JSON body.";
+    const details = error instanceof z.ZodError
+      ? error.issues.map((issue) => issue.message).join(", ")
+      : "Invalid JSON body.";
     return NextResponse.json({ error: details }, { status: 400 });
   }
 
@@ -127,7 +123,7 @@ export async function POST(request: Request) {
 
       for (const mutation of parsed.mutations) {
         const claim = await transaction.syncMutation.createMany({
-          data: [{ id: mutation.id, deviceId: parsed.deviceId }],
+          data: [{ id: mutation.id, userId: auth.user.id, deviceId: parsed.deviceId }],
           skipDuplicates: true,
         });
         acceptedMutationIds.push(mutation.id);
@@ -136,9 +132,10 @@ export async function POST(request: Request) {
         if (mutation.entityType === "project") {
           const payload = projectPayloadSchema.parse(mutation.payload);
           const project = await transaction.project.upsert({
-            where: { id: payload.id },
+            where: { userId_id: { userId: auth.user.id, id: payload.id } },
             create: {
               id: payload.id,
+              userId: auth.user.id,
               name: payload.name,
               color: payload.color,
               description: payload.description,
@@ -156,6 +153,7 @@ export async function POST(request: Request) {
           });
           await transaction.syncEvent.create({
             data: {
+              userId: auth.user.id,
               entityType: "project",
               entityId: project.id,
               operation: project.deletedAt ? "delete" : "upsert",
@@ -165,9 +163,10 @@ export async function POST(request: Request) {
         } else {
           const payload = sessionPayloadSchema.parse(mutation.payload);
           const session = await transaction.workSession.upsert({
-            where: { id: payload.id },
+            where: { userId_id: { userId: auth.user.id, id: payload.id } },
             create: {
               id: payload.id,
+              userId: auth.user.id,
               projectId: payload.projectId,
               projectNameSnapshot: payload.projectNameSnapshot,
               projectColorSnapshot: payload.projectColorSnapshot,
@@ -193,6 +192,7 @@ export async function POST(request: Request) {
           });
           await transaction.syncEvent.create({
             data: {
+              userId: auth.user.id,
               entityType: "session",
               entityId: session.id,
               operation: session.deletedAt ? "delete" : "upsert",
@@ -204,7 +204,7 @@ export async function POST(request: Request) {
 
       const cursor = BigInt(parsed.cursor);
       const fetchedEvents = await transaction.syncEvent.findMany({
-        where: { seq: { gt: cursor } },
+        where: { userId: auth.user.id, seq: { gt: cursor } },
         orderBy: { seq: "asc" },
         take: 501,
       });
@@ -226,9 +226,7 @@ export async function POST(request: Request) {
       };
     });
 
-    return NextResponse.json(result, {
-      headers: { "Cache-Control": "no-store" },
-    });
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("FocusLog sync failed", error);
     return NextResponse.json({ error: "The sync request could not be completed." }, { status: 500 });

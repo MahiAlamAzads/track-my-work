@@ -38,6 +38,7 @@ interface DataStore {
   syncError: string | null;
   lastSyncedAt: string | null;
   hydrate: () => Promise<void>;
+  reset: () => void;
   createProject: (input: ProjectInput) => Promise<ProjectRecord>;
   updateProject: (id: string, input: ProjectInput) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
@@ -73,6 +74,14 @@ export const useDataStore = create<DataStore>((set, get) => ({
   syncStatus: "idle",
   syncError: null,
   lastSyncedAt: null,
+  reset: () => set({
+    projects: [],
+    sessions: [],
+    hydrated: false,
+    syncStatus: "idle",
+    syncError: null,
+    lastSyncedAt: null,
+  }),
   hydrate: async () => {
     try {
       let records = await loadRecords();

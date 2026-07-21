@@ -1,5 +1,6 @@
 import {
   applyRemoteEvents,
+  getClientDatabaseOwner,
   getMeta,
   getOutbox,
   removeOutboxMutations,
@@ -16,23 +17,13 @@ interface SyncResponse {
 
 let activeSync: Promise<void> | null = null;
 
-function getDeviceId(): string {
-  const key = "focuslog-device-id";
+function getDeviceId(ownerId: string): string {
+  const key = `focuslog-device-id:${ownerId}`;
   const existing = localStorage.getItem(key);
   if (existing) return existing;
   const created = crypto.randomUUID();
   localStorage.setItem(key, created);
   return created;
-}
-
-export function getSyncSecret(): string {
-  return localStorage.getItem("focuslog-sync-secret") ?? "";
-}
-
-export function setSyncSecret(secret: string): void {
-  const normalized = secret.trim();
-  if (normalized) localStorage.setItem("focuslog-sync-secret", normalized);
-  else localStorage.removeItem("focuslog-sync-secret");
 }
 
 export async function syncNow(): Promise<void> {
@@ -48,10 +39,8 @@ async function performSync(): Promise<void> {
     throw new Error("You are offline. Changes are safely stored on this device.");
   }
 
-  const secret = getSyncSecret();
-  if (!secret) {
-    throw new Error("Cloud sync is not configured.");
-  }
+  const ownerId = getClientDatabaseOwner();
+  if (!ownerId) throw new Error("Sign in before syncing.");
 
   let cursor = (await getMeta("sync-cursor")) ?? "0";
   let firstRequest = true;
@@ -60,15 +49,13 @@ async function performSync(): Promise<void> {
     const mutations = firstRequest ? await getOutbox(100) : [];
     const response = await fetch("/api/sync", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${secret}`,
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        deviceId: getDeviceId(),
+        deviceId: getDeviceId(ownerId),
         cursor,
         mutations,
       }),
+      credentials: "same-origin",
       cache: "no-store",
     });
 
@@ -77,7 +64,7 @@ async function performSync(): Promise<void> {
       | null;
 
     if (!response.ok) {
-      throw new Error(result?.error ?? "Cloud sync failed.");
+      throw new Error(result?.error ?? (response.status === 401 ? "Sign in again to sync." : "Cloud sync failed."));
     }
 
     await applyRemoteEvents(result?.events ?? []);

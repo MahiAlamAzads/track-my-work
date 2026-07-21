@@ -1,7 +1,7 @@
-const CACHE_VERSION = "focuslog-v4";
+const CACHE_VERSION = "focuslog-v5";
 const PAGE_CACHE = `${CACHE_VERSION}-pages`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
-const CORE_ROUTES = ["/", "/history", "/projects", "/settings"];
+const CORE_ROUTES = ["/", "/history", "/projects", "/settings", "/login", "/register"];
 const CORE_ASSETS = [
   "/manifest.webmanifest",
   "/offline.html",

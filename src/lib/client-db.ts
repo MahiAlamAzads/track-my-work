@@ -36,14 +36,31 @@ interface FocusLogDB extends DBSchema {
   };
 }
 
+let databaseOwnerId: string | null = null;
 let databasePromise: Promise<IDBPDatabase<FocusLogDB>> | null = null;
+
+export function configureClientDatabase(ownerId: string | null): void {
+  if (databaseOwnerId === ownerId) return;
+  if (databasePromise) {
+    void databasePromise.then((database) => database.close()).catch(() => undefined);
+  }
+  databaseOwnerId = ownerId;
+  databasePromise = null;
+}
+
+export function getClientDatabaseOwner(): string | null {
+  return databaseOwnerId;
+}
 
 function getDatabase() {
   if (typeof window === "undefined") {
     throw new Error("IndexedDB is only available in the browser.");
   }
+  if (!databaseOwnerId) {
+    throw new Error("Sign in before accessing local FocusLog data.");
+  }
 
-  databasePromise ??= openDB<FocusLogDB>("focuslog-db", 1, {
+  databasePromise ??= openDB<FocusLogDB>(`focuslog-db-${databaseOwnerId}`, 1, {
     upgrade(database) {
       const projects = database.createObjectStore("projects", { keyPath: "id" });
       projects.createIndex("by-updated-at", "updatedAt");
@@ -63,13 +80,11 @@ function getDatabase() {
 }
 
 export async function getAllProjects(): Promise<ProjectRecord[]> {
-  const database = await getDatabase();
-  return database.getAll("projects");
+  return (await getDatabase()).getAll("projects");
 }
 
 export async function getAllSessions(): Promise<WorkSessionRecord[]> {
-  const database = await getDatabase();
-  return database.getAllFromIndex("sessions", "by-started-at");
+  return (await getDatabase()).getAllFromIndex("sessions", "by-started-at");
 }
 
 export async function saveProject(record: ProjectRecord, enqueue = true): Promise<void> {
@@ -131,14 +146,12 @@ export async function removeOutboxMutations(ids: string[]): Promise<void> {
 }
 
 export async function getMeta(key: string): Promise<string | null> {
-  const database = await getDatabase();
-  const record = await database.get("meta", key);
+  const record = await (await getDatabase()).get("meta", key);
   return record?.value ?? null;
 }
 
 export async function setMeta(key: string, value: string): Promise<void> {
-  const database = await getDatabase();
-  await database.put("meta", { key, value });
+  await (await getDatabase()).put("meta", { key, value });
 }
 
 export async function applyRemoteEvents(events: SyncEventPayload[]): Promise<void> {
@@ -148,11 +161,9 @@ export async function applyRemoteEvents(events: SyncEventPayload[]): Promise<voi
 
   for (const event of events) {
     if (event.entityType === "project") {
-      const record = normalizeRemoteProject(event.payload);
-      await transaction.objectStore("projects").put(record);
+      await transaction.objectStore("projects").put(normalizeRemoteProject(event.payload));
     } else {
-      const record = normalizeRemoteSession(event.payload);
-      await transaction.objectStore("sessions").put(record);
+      await transaction.objectStore("sessions").put(normalizeRemoteSession(event.payload));
     }
   }
 
@@ -194,7 +205,8 @@ function normalizeRemoteSession(payload: Record<string, unknown>): WorkSessionRe
 export async function exportLocalData() {
   const [projects, sessions] = await Promise.all([getAllProjects(), getAllSessions()]);
   return {
-    version: 1,
+    version: 2,
+    ownerId: databaseOwnerId,
     exportedAt: new Date().toISOString(),
     projects,
     sessions,

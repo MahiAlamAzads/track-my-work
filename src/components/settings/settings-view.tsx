@@ -1,18 +1,31 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
-import { Check, Cloud, Download, Laptop, Moon, RefreshCw, ShieldCheck, Sun, Wifi, WifiOff } from "lucide-react";
+import {
+  Check,
+  Cloud,
+  Download,
+  Laptop,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Sun,
+  UserRound,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { useAuth } from "@/components/auth/auth-provider";
+import { MfaSettings } from "@/components/settings/mfa-settings";
+import { PasswordSettings } from "@/components/settings/password-settings";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { useInstallPrompt } from "@/hooks/use-install-prompt";
-import { usePwaStatus } from "@/hooks/use-pwa-status";
 import { useOnlineStatus } from "@/hooks/use-online-status";
+import { usePwaStatus } from "@/hooks/use-pwa-status";
 import { exportLocalData } from "@/lib/client-db";
-import { getSyncSecret, setSyncSecret } from "@/lib/sync-client";
 import { cn } from "@/lib/utils";
 import { useDataStore } from "@/store/data-store";
 import { useToastStore } from "@/store/toast-store";
@@ -30,71 +43,98 @@ const themeOptions = [
 ] as const;
 
 export function SettingsView() {
+  const router = useRouter();
+  const { user, offlineAccess, logout } = useAuth();
   const { theme, setTheme } = useTheme();
-  const { canInstall, install } = useInstallPrompt();
-  const pwaStatus = usePwaStatus();
+  const mounted = useIsMounted();
   const online = useOnlineStatus();
+  const pwaStatus = usePwaStatus();
+  const { canInstall, install } = useInstallPrompt();
   const sync = useDataStore((state) => state.sync);
   const syncStatus = useDataStore((state) => state.syncStatus);
   const syncError = useDataStore((state) => state.syncError);
   const lastSyncedAt = useDataStore((state) => state.lastSyncedAt);
   const showToast = useToastStore((state) => state.show);
-  const [secret, setSecret] = useState("");
-  const mounted = useIsMounted();
+  const [signingOut, setSigningOut] = useState(false);
 
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => setSecret(getSyncSecret()));
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
+  if (!user) return null;
 
-  function saveSecret() {
-    setSyncSecret(secret);
-    showToast({
-      title: secret.trim() ? "Sync key saved" : "Cloud sync disabled",
-      description: secret.trim() ? "The key stays in this browser only." : "FocusLog remains fully functional offline.",
-    });
-  }
-
-  async function handleSync() {
-    try {
-      await sync();
-      showToast({ title: "Sync complete", description: "This device is up to date." });
-    } catch (error) {
-      showToast({
-        title: "Sync failed",
-        description: error instanceof Error ? error.message : "Check your connection and sync key.",
-        variant: "error",
-      });
-    }
-  }
-
-  async function handleInstall() {
+  const handleInstall = async () => {
     const installed = await install();
     if (installed) showToast({ title: "FocusLog installed" });
-  }
+  };
 
-  async function handleExport() {
+  const handleSync = async () => {
     try {
-      const data = await exportLocalData();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `focuslog-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-      showToast({ title: "Backup downloaded" });
-    } catch (error) {
-      showToast({
-        title: "Backup failed",
-        description: error instanceof Error ? error.message : "Please try again.",
-        variant: "error",
-      });
+      await sync();
+      showToast({ title: "Everything is synced" });
+    } catch {
+      // The store renders the error below.
     }
-  }
+  };
+
+  const handleExport = async () => {
+    const data = await exportLocalData();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `focuslog-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    showToast({ title: "Local backup downloaded" });
+  };
+
+  const handleLogout = async () => {
+    setSigningOut(true);
+    await logout();
+    router.replace("/login");
+  };
+
+  const handleLogoutAll = async () => {
+    if (!online) {
+      showToast({ title: "Internet connection required", variant: "error" });
+      return;
+    }
+    setSigningOut(true);
+    const response = await fetch("/api/auth/logout-all", { method: "POST" });
+    if (!response.ok) {
+      setSigningOut(false);
+      showToast({ title: "Could not sign out all devices", variant: "error" });
+      return;
+    }
+    await logout();
+    router.replace("/login");
+  };
 
   return (
-    <div className="grid gap-4 xl:grid-cols-2">
+    <div className="grid gap-5 xl:grid-cols-2">
+      <Card className="p-5 sm:p-6 xl:col-span-2">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="grid size-11 place-items-center rounded-xl bg-muted"><UserRound className="size-5" /></div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-semibold">{user.name}</h2>
+                <Badge className={offlineAccess ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>
+                  {offlineAccess ? <WifiOff className="size-3" /> : <Wifi className="size-3" />}
+                  {offlineAccess ? "Offline access" : "Session active"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-sm text-muted-foreground">{user.email}</p>
+              <p className="mt-2 max-w-2xl text-xs leading-5 text-muted-foreground">Offline access remains available on this device after a successful login. Authentication changes and cloud sync require a connection.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={handleLogout} disabled={signingOut}><LogOut /> Sign out</Button>
+            <Button variant="destructive" onClick={handleLogoutAll} disabled={signingOut || !online}>Sign out all devices</Button>
+          </div>
+        </div>
+      </Card>
+
+      <PasswordSettings />
+      <MfaSettings />
+
       <Card className="p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <div className="grid size-10 place-items-center rounded-xl bg-muted"><Sun className="size-4" /></div>
@@ -131,42 +171,13 @@ export function SettingsView() {
             <div className="grid size-10 place-items-center rounded-xl bg-muted"><Download className="size-4" /></div>
             <div>
               <h2 className="font-semibold">Install app</h2>
-              <p className="mt-1 text-sm leading-5 text-muted-foreground">Add FocusLog to your home screen for a full-screen, app-like experience.</p>
+              <p className="mt-1 text-sm leading-5 text-muted-foreground">Install the authenticated workspace on desktop or mobile.</p>
             </div>
           </div>
-          <Badge
-            className={cn(
-              pwaStatus.status === "ready" && "text-emerald-700 dark:text-emerald-300",
-              (pwaStatus.status === "development" || pwaStatus.status === "error") &&
-                "text-amber-700 dark:text-amber-300",
-            )}
-          >
-            {pwaStatus.status === "ready"
-              ? "Offline ready"
-              : pwaStatus.status === "development"
-                ? "Production required"
-                : pwaStatus.status === "error"
-                  ? "Setup failed"
-                  : "Preparing"}
-          </Badge>
+          <Badge>{pwaStatus.status === "ready" ? "Offline ready" : pwaStatus.status === "development" ? "Production required" : "Preparing"}</Badge>
         </div>
-        <div className="mt-5 rounded-xl bg-muted/45 px-4 py-3 text-xs leading-5 text-muted-foreground">
-          {pwaStatus.message}
-        </div>
-        <Button
-          className="mt-4 w-full sm:w-auto"
-          onClick={handleInstall}
-          disabled={!canInstall || pwaStatus.status !== "ready"}
-        >
-          <Download /> Install FocusLog
-        </Button>
-        {pwaStatus.status === "development" ? (
-          <p className="mt-3 text-xs leading-5 text-muted-foreground">
-            Stop the development server, run <code className="rounded bg-muted px-1.5 py-0.5">npm run pwa</code>, open the app once, and wait for “Offline ready” before installing.
-          </p>
-        ) : !canInstall ? (
-          <p className="mt-3 text-xs leading-5 text-muted-foreground">If FocusLog is already installed, no install prompt is shown. On iPhone/iPad, use Share → Add to Home Screen.</p>
-        ) : null}
+        <p className="mt-5 rounded-xl bg-muted/45 px-4 py-3 text-xs leading-5 text-muted-foreground">{pwaStatus.message}</p>
+        <Button className="mt-4 w-full sm:w-auto" onClick={handleInstall} disabled={!canInstall || pwaStatus.status !== "ready"}><Download /> Install FocusLog</Button>
       </Card>
 
       <Card className="p-5 sm:p-6 xl:col-span-2">
@@ -175,41 +186,16 @@ export function SettingsView() {
             <div className="grid size-10 place-items-center rounded-xl bg-muted"><Cloud className="size-4" /></div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-semibold">Optional cloud sync</h2>
-                <Badge className={online ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300"}>
-                  {online ? <Wifi className="size-3" /> : <WifiOff className="size-3" />}
-                  {online ? "Online" : "Offline"}
-                </Badge>
+                <h2 className="font-semibold">Account cloud sync</h2>
+                <Badge className={online ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300"}>{online ? <Wifi className="size-3" /> : <WifiOff className="size-3" />}{online ? "Online" : "Offline"}</Badge>
               </div>
-              <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">Local IndexedDB remains the source of truth. Add the server&apos;s SYNC_SECRET here only when you want multi-device PostgreSQL sync.</p>
+              <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">No shared sync key is needed. The signed-in session automatically scopes PostgreSQL data to your account.</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <ShieldCheck className="size-4" /> Key is stored only in this browser
-          </div>
+          <Button onClick={handleSync} disabled={!online || syncStatus === "syncing"}><RefreshCw className={cn(syncStatus === "syncing" && "animate-spin")} />{syncStatus === "syncing" ? "Syncing…" : "Sync now"}</Button>
         </div>
-
-        <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_auto_auto]">
-          <div className="space-y-2">
-            <Label htmlFor="sync-secret">Sync key</Label>
-            <Input
-              id="sync-secret"
-              type="password"
-              value={secret}
-              onChange={(event) => setSecret(event.target.value)}
-              placeholder="Paste the same value as SYNC_SECRET"
-              autoComplete="off"
-            />
-          </div>
-          <Button variant="outline" className="self-end" onClick={saveSecret}>Save key</Button>
-          <Button className="self-end" onClick={handleSync} disabled={!secret.trim() || !online || syncStatus === "syncing"}>
-            <RefreshCw className={cn(syncStatus === "syncing" && "animate-spin")} />
-            {syncStatus === "syncing" ? "Syncing…" : "Sync now"}
-          </Button>
-        </div>
-
         <div className="mt-4 rounded-xl bg-muted/45 px-4 py-3 text-xs leading-5 text-muted-foreground">
-          {syncError ? <span className="text-destructive">{syncError}</span> : lastSyncedAt ? <span className="inline-flex items-center gap-1.5"><Check className="size-3.5 text-emerald-600" /> Last synced {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(lastSyncedAt))}</span> : "No cloud sync has run on this device yet."}
+          {syncError ? <span className="text-destructive">{syncError}</span> : lastSyncedAt ? <span className="inline-flex items-center gap-1.5"><Check className="size-3.5 text-emerald-600" /> Last synced {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(lastSyncedAt))}</span> : "Your first sync runs automatically after login."}
         </div>
       </Card>
 
@@ -217,7 +203,7 @@ export function SettingsView() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="font-semibold">Local backup</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Download projects and sessions as JSON. Keep occasional backups even when cloud sync is enabled.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Download this account’s local projects and sessions as JSON.</p>
           </div>
           <Button variant="outline" onClick={handleExport}><Download /> Export data</Button>
         </div>

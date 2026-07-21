@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import { getElapsedMs } from "@/lib/timer";
 
 export type TimerStatus = "idle" | "running" | "paused";
@@ -56,6 +56,24 @@ interface TimerStore {
 const DEFAULT_COUNTDOWN_SECONDS = 10 * 60;
 const MIN_COUNTDOWN_SECONDS = 60;
 const MAX_COUNTDOWN_SECONDS = 24 * 60 * 60;
+
+let timerStorageOwnerId: string | null = null;
+let suppressTimerStorageWrites = false;
+
+const scopedTimerStorage: StateStorage = {
+  getItem: (name) => {
+    if (typeof window === "undefined" || !timerStorageOwnerId) return null;
+    return window.localStorage.getItem(`${name}:${timerStorageOwnerId}`);
+  },
+  setItem: (name, value) => {
+    if (typeof window === "undefined" || !timerStorageOwnerId || suppressTimerStorageWrites) return;
+    window.localStorage.setItem(`${name}:${timerStorageOwnerId}`, value);
+  },
+  removeItem: (name) => {
+    if (typeof window === "undefined" || !timerStorageOwnerId) return;
+    window.localStorage.removeItem(`${name}:${timerStorageOwnerId}`);
+  },
+};
 
 const initialActiveTimerState = {
   status: "idle" as TimerStatus,
@@ -244,6 +262,8 @@ export const useTimerStore = create<TimerStore>()(
     }),
     {
       name: "focuslog-timer",
+      storage: createJSONStorage(() => scopedTimerStorage),
+      skipHydration: true,
       partialize: (state) => ({
         status: state.status,
         mode: state.mode,
@@ -259,3 +279,24 @@ export const useTimerStore = create<TimerStore>()(
     },
   ),
 );
+
+
+export async function configureTimerOwner(ownerId: string | null): Promise<void> {
+  if (timerStorageOwnerId === ownerId && useTimerStore.getState().hasHydrated) return;
+
+  suppressTimerStorageWrites = true;
+  try {
+    timerStorageOwnerId = ownerId;
+    useTimerStore.setState({
+      ...initialActiveTimerState,
+      mode: "stopwatch",
+      countdownSeconds: DEFAULT_COUNTDOWN_SECONDS,
+      sessionGoal: "",
+      selectedProjectId: null,
+      hasHydrated: !ownerId,
+    });
+    if (ownerId) await useTimerStore.persist.rehydrate();
+  } finally {
+    suppressTimerStorageWrites = false;
+  }
+}
