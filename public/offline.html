@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#111113" />
+    <title>FocusLog — Offline</title>
+    <style>
+      :root { color-scheme: light dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f7f8; color: #111113; }
+      main { width: min(420px, calc(100% - 32px)); padding: 32px; border: 1px solid #dedee3; border-radius: 24px; background: white; box-shadow: 0 20px 60px rgb(0 0 0 / 8%); }
+      h1 { margin: 0; font-size: 1.5rem; }
+      p { margin: 12px 0 0; line-height: 1.6; color: #66666f; }
+      a { display: inline-flex; margin-top: 24px; padding: 10px 16px; border-radius: 12px; background: #111113; color: white; text-decoration: none; font-weight: 600; }
+      @media (prefers-color-scheme: dark) {
+        body { background: #0b0b0d; color: #f5f5f7; }
+        main { background: #141417; border-color: #29292f; }
+        p { color: #a2a2ad; }
+        a { background: #f5f5f7; color: #111113; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>FocusLog is offline</h1>
+      <p>The full app shell was not available in cache. Start the server once, open FocusLog, and wait until Settings shows “Offline ready”.</p>
+      <a href="/">Try cached app</a>
+    </main>
+  </body>
+</html>
